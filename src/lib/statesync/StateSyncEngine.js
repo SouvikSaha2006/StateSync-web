@@ -825,27 +825,25 @@ export class StateSyncEngine {
   }
 
   async generateHandoffToken() {
-    const compactState = this.getState();
-    const fallbackB64 = encodeStateBase64(compactState);
+    const fullState = this.getState();
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 2000);
+      const timeout = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(`${DEFAULT_API_BASE}/api/handoff`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state: compactState }),
+        body: JSON.stringify({ state: fullState }),
         signal: controller.signal,
       });
       clearTimeout(timeout);
 
       if (res.ok) {
         const data = await res.json();
-        const origin =
-          typeof window !== "undefined" ? window.location.origin : "";
         return {
           token: data.token,
-          url: `${origin}/handoff/${data.token}?s=${fallbackB64}`,
+          url: `${origin}/handoff/${data.token}`,
           source: "relay",
         };
       }
@@ -853,8 +851,17 @@ export class StateSyncEngine {
       // Deterministic fallback below
     }
 
+    // Strip heavy arrays/history/logs when falling back to URL base64 encoding
+    const minimalFallbackState = {
+      activeApp: fullState.activeApp,
+      workflowStage: fullState.workflowStage,
+      role: fullState.role,
+      scratchpadFormula: fullState.scratchpadFormula,
+      scrollPosition: fullState.scrollPosition,
+      openModalId: fullState.openModalId,
+    };
+    const fallbackB64 = encodeStateBase64(minimalFallbackState);
     const token = generateCryptoToken(6);
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
     return {
       token,
       url: `${origin}/handoff/${token}?s=${fallbackB64}`,
@@ -865,14 +872,18 @@ export class StateSyncEngine {
   async hydrateFromHandoff(token, encodedFallback) {
     let hydratedState = null;
     let source = "local-fallback";
+    const normalizedToken = token ? token.trim().toUpperCase() : "";
 
-    if (token) {
+    if (normalizedToken) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
-        const res = await fetch(`${DEFAULT_API_BASE}/api/handoff/${token}`, {
-          signal: controller.signal,
-        });
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(
+          `${DEFAULT_API_BASE}/api/handoff/${encodeURIComponent(normalizedToken)}`,
+          {
+            signal: controller.signal,
+          }
+        );
         clearTimeout(timeout);
         if (res.ok) {
           const data = await res.json();

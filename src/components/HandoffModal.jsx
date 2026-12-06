@@ -1,11 +1,14 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { QRCodeSVG } from "qrcode.react";
-import { QrCode, Copy, Check, X, ExternalLink, Smartphone } from "lucide-react";
+import { QrCode, Copy, Check, X, ExternalLink, Smartphone, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export default function HandoffModal({ open, handoffData, onClose }) {
   const [copied, setCopied] = useState(false);
+  const [joinCode, setJoinCode] = useState("");
+  const navigate = useNavigate();
 
   if (!open || !handoffData) return null;
 
@@ -17,6 +20,14 @@ export default function HandoffModal({ open, handoffData, onClose }) {
     } catch {
       // Clipboard fallback ignored
     }
+  };
+
+  const handleJoinByCode = (e) => {
+    e.preventDefault();
+    const cleaned = joinCode.trim().toUpperCase();
+    if (!cleaned) return;
+    onClose();
+    navigate(`/handoff/${cleaned}`);
   };
 
   return (
@@ -56,7 +67,7 @@ export default function HandoffModal({ open, handoffData, onClose }) {
           {/* QR Code */}
           <div className="mt-5 flex flex-col items-center rounded-xl border border-border bg-secondary/30 p-5">
             <div className="rounded-xl bg-background p-3 border border-border shadow-sm">
-              <QRCodeSVG value={handoffData.url} size={172} level="M" />
+              <QRCodeSVG value={handoffData.url} size={220} level="L" />
             </div>
 
             <div className="mt-4 flex items-center gap-2">
@@ -104,6 +115,37 @@ export default function HandoffModal({ open, handoffData, onClose }) {
               )}
             </Button>
           </div>
+
+          {/* Join via 6-Digit Code */}
+          <form
+            onSubmit={handleJoinByCode}
+            className="mt-3 flex items-center gap-2 rounded-xl border border-border bg-secondary/20 px-3 py-2"
+          >
+            <span className="text-[11px] font-medium text-muted-foreground shrink-0">
+              Join via code:
+            </span>
+            <input
+              type="text"
+              maxLength={6}
+              value={joinCode}
+              onChange={(e) =>
+                setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))
+              }
+              placeholder="Q8Q3DH"
+              aria-label="6-digit handoff code"
+              className="flex-1 min-w-0 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-mono uppercase tracking-widest text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              disabled={joinCode.trim().length < 4}
+              className="rounded-lg gap-1 text-xs shrink-0"
+            >
+              <span>Resume</span>
+              <ArrowRight className="h-3 w-3" />
+            </Button>
+          </form>
 
           <div className="mt-4 flex items-center justify-between pt-3 border-t border-border">
             <a

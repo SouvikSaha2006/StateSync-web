@@ -11,6 +11,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/workspace" element={<WorkspacePage />} />
+        <Route path="/handoff" element={<HandoffPage />} />
         <Route path="/handoff/:token" element={<HandoffPage />} />
         <Route path="/docs" element={<DocsPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
