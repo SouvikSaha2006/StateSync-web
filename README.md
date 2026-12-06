@@ -1,193 +1,248 @@
-# ✦ StateSync
+<div align="center">
 
-**Local-First CRDT Continuity Engine — Websites That *Resume* Themselves.**
+# ✦ StateSync Web
 
-StateSync reconstructs exact operational state—scroll depth, unsaved formulas, open modals, workflow stages, and role permissions—across browser crashes, offline gaps, and cross-device handoffs.
+**Websites That Resume Themselves — Local-First CRDT Continuity Engine & Cross-Device Recovery Platform.**
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://statesync-web-two.vercel.app)
+[![React](https://img.shields.io/badge/React-19.3-61DAFB?style=for-the-badge&logo=react&logoColor=000000)](https://react.dev/)
+[![Vite](https://img.shields.io/badge/Vite-8.4-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vite.dev/)
+[![Yjs CRDT](https://img.shields.io/badge/Yjs-CRDT-FF6B35?style=for-the-badge)](https://docs.yjs.dev/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![WebSockets](https://img.shields.io/badge/WebSockets-Delta%20Relay-4A5568?style=for-the-badge&logo=socketdotio&logoColor=white)](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API)
+[![AES-GCM 256-bit](https://img.shields.io/badge/AES--GCM-256--bit-10B981?style=for-the-badge&logo=letsencrypt&logoColor=white)](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+
+[Live Demo](https://statesync-web-two.vercel.app) · [Architecture](#core-architecture) · [SDK Quickstart](#statesynccore-sdk-quickstart) · [Judge Walkthrough](#3-minute-judge-walkthrough-script) · [Local Setup](#local-development--deployment-guide)
+
+</div>
 
 ---
 
-## Architecture Overview
+## The Problem: Data Is Saved, Context Is Lost
 
-```text
-┌───────────────────┐     ┌──────────────────────────────┐     ┌──────────────────────────────┐
-│     UI Events     │ ──▶ │  Ephemeral Capture + Yjs CRDT │ ──▶ │ IndexedDB + BroadcastChannel │
-│ (Scroll, Modals,  │     │ (Vector Clocks, Binary Deltas,│     │ (Durable Local Persistence & │
-│  Formulas, Role)  │     │  Optional AES-GCM 256 Crypto)│     │  0ms Same-Device Tab Sync)   │
-└───────────────────┘     └──────────────────────────────┘     └──────────────┬───────────────┘
-                                                                              │
-                                                                              ▼
-                                                               ┌──────────────────────────────┐
-                                                               │   FastAPI WebSocket Relay    │
-                                                               │  + SQLite Handoff (15m TTL)  │
-                                                               │  + Deterministic Base64 URL  │
-                                                               └──────────────────────────────┘
+Modern web applications are built around **database persistence**, not **operational continuity**. When a browser tab crashes, a laptop battery dies, a Wi-Fi connection drops mid-edit, or a user switches from desktop to mobile, traditional apps lose everything that made the session *active*: scroll depth, open modals, unsaved formula scratchpads, workflow stages, active log filters, and role permissions.
+
+| Capability | Traditional Web App | StateSync Web |
+| :--- | :--- | :--- |
+| **Crash / Reload Recovery** | Reloads empty or stale server state; unsaved edits are lost | **0ms IndexedDB + Yjs CRDT** hydration restores exact operational state |
+| **Ephemeral UI Context** | Scroll `(x, y)`, modals, and active tabs reset on refresh | Debounced capture & restoration of scroll, modals, routes, and filters |
+| **Offline Edits & Reconnect** | Fails requests or overwrites remote changes with last-write-wins | Deterministic CRDT merge + **3-Way Per-Field Conflict Resolution** |
+| **Cross-Tab / Cross-Device** | Requires manual re-login, URL hunting, or polling | **BroadcastChannel** (0ms tab sync) + **QR / 6-Digit Code Handoff** |
+| **Zero-Knowledge Privacy** | Plaintext JSON transmitted to relay servers | Client-side **AES-GCM 256-bit** (PBKDF2) encryption before sync |
+| **Debugging & Auditability** | Opaque network logs; no state replay | Built-in **`StateSyncDevTools`** with Time-Travel Scrubber & Chaos Simulator |
+
+---
+
+## Core Architecture
+
+StateSync Web is built on a **Dual-Layer Local-First Engine** (`src/lib/statesync/StateSyncEngine.js`) that separates durable CRDT state from ephemeral UI telemetry, secures deltas client-side, and synchronizes across tabs and devices with deterministic offline fallback.
+
+```mermaid
+flowchart TD
+    UI["React Workspace UI<br/>FinOps · Legal · Live Ops"] --> Hook["useStateSync() Hook<br/>src/lib/statesync/useStateSync.js"]
+    Hook --> Engine["StateSyncEngine<br/>Dual-Layer Continuity Core"]
+
+    subgraph LocalFirst["Local-First Persistence (0ms Reads/Writes)"]
+        Durable["Durable Layer<br/>Yjs CRDT + y-indexeddb + idb"]
+        Ephemeral["Ephemeral UI Layer<br/>Scroll (x,y) · Modals · Stage · Role"]
+    end
+
+    Engine --> Durable
+    Engine --> Ephemeral
+
+    Engine --> Crypto["Zero-Knowledge Security Layer<br/>Web Crypto API · AES-GCM 256-bit + PBKDF2"]
+
+    Crypto --> BC["BroadcastChannel API<br/>0ms Cross-Tab Sync & Tab Beaming"]
+    Crypto --> WS["FastAPI WebSocket Relay<br/>/ws/{session_id}"]
+    Engine --> HandoffAPI["FastAPI SQLite Handoff Store<br/>POST/GET /api/handoff (15m TTL)"]
+    HandoffAPI -.->|"Offline Fallback (<400 chars)"| Base64["Minimal URL Base64 Payload<br/>?s=..."]
 ```
 
-### Deterministic Fallback Guarantee
-If the FastAPI WebSocket/SQLite backend is offline or unreachable, `StateSyncEngine` seamlessly falls back to **IndexedDB (`y-indexeddb` + `idb`)**, **`BroadcastChannel('statesync_tabs')`**, and **URL-safe base64 state encoding (`?s=...`)** for QR handoffs so live continuity never fails.
+- **Durable Layer:** `Yjs` CRDT (`Y.Doc` / `Y.Map`) backed by `y-indexeddb` and `idb` snapshot storage for instant `0ms` local reads/writes and deterministic conflict-free convergence.
+- **Ephemeral UI Layer:** Debounced capture for scroll coordinates `(x, y)`, `openModalId`, `activeApp`, `workflowStage`, `role`, and app-specific scratchpads/filters.
+- **Zero-Knowledge Security Layer:** Native Web Crypto API (`crypto.subtle`) deriving `AES-GCM` 256-bit keys via `PBKDF2` (100,000 iterations) in `src/lib/statesync/crypto.js` so relay nodes only see opaque ciphertext.
+- **Multi-Channel Sync & Fallback:** `BroadcastChannel` (`statesync_tabs`) for instant cross-tab sync, plus a FastAPI WebSocket Delta Relay (`/ws/{session_id}`) and SQLite Handoff Store (`/api/handoff`) for cross-device teleportation—with automatic minimal base64 URL fallback if the backend is offline.
 
 ---
 
-## Features
+## Enterprise Capabilities & USPs
 
-### 1. 100vh Video Hero & Frosted Dashboard Preview (`/`)
-- Fullscreen muted autoplay background video with staggered **Framer Motion** entrance animations.
-- Editorial typography pairing **Instrument Serif** display headings with **Inter** UI body copy.
-- Frosted-glass live dashboard preview (`DashboardPreview.jsx`) with custom cubic Bézier SVG area chart, connected devices, and recent state deltas.
-
-### 2. Multi-Workspace Enterprise Studio (`/workspace`)
-Refactored into a Linear/Mercury-style app shell (`h-screen` sidebar + slim single-row header + pure-white card canvas) with 3 switchable, CRDT-persisted applications:
-- **FinOps Dashboard**: 4-stage builder stepper (`Data Sources` → `Widget Config` → `Formula Scratchpad` → `Review & Publish`), crash-persistent Widget Inspector Modal, live keystroke-persisted Formula Scratchpad (supporting `MRR`, `Churn_Cost`, `ARR`, `Growth`, `Seats`, `SUM`, `AVG`, `MIN`, `MAX`), and Operational Notes.
-- **Legal Contract Reviewer** (`LegalReviewerApp.jsx`): Scrollable 6-clause enterprise Master Services Agreement (MSA) with clause highlighting, per-keystroke inline redline comments, and a crash-persistent **Approve / Reject Clause** modal.
-- **Live Ops Console** (`LiveOpsApp.jsx`): Filterable system event stream (`ALL | INFO | WARN | ERROR`), live query bar (e.g. `crdt OR sync_latency`), resizable split-pane ratio slider, and structured log detail inspector.
-
-### 3. Semantic Resume Briefing & Scroll Restoration
-- Automatically captures container scroll `(x, y)` (debounced 150ms) and restores the exact pixel position on reload, crash recovery, or handoff.
-- Displays a **Semantic Resume Briefing** banner reconstructing device, app, workflow step, unsaved edit count, role, and scroll depth.
-
-### 4. Zero-Knowledge Encryption & Portable `.statesync` Teleport
-- **Client-Side AES-GCM 256-bit Encryption** (`src/lib/statesync/crypto.js`): Uses native `window.crypto.subtle` with PBKDF2 (`100,000` iterations, SHA-256) to encrypt deltas and `.statesync` archives.
-- **Export & Drag-and-Drop Import**: Click **Export `.statesync`** in the header to download a portable session file, or drag-and-drop any `.statesync` file onto `/workspace` to hydrate the exact session immediately.
-
-### 5. Per-Field 3-Way CRDT Conflict Resolver (`ConflictModal.jsx`)
-- Triggered automatically when reconnecting with queued offline edits or via the Chaos Simulator.
-- Compares **Base State**, **Local (Laptop A)**, and **Remote (Tablet B)** side-by-side with per-field radio selectors for `Widget Title`, `Formula`, and `Role`, plus **Keep Local**, **Accept Remote**, and **Merge Selected Fields**.
-
-### 6. Live Device Topology & "Beam Session"
-- Tracks active tabs/devices via `BroadcastChannel` presence heartbeats (`presence-ping` / `presence-pong`) with live ping in `ms`.
-- Clicking **Beam Session** broadcasts a `FORCE_TELEPORT` event so other open tabs jump to the exact active app, workflow stage, and scroll position.
-
-### 7. Cross-Device QR Handoff (`/handoff/:token`)
-- Generates a live QR code (`qrcode.react`), 6-character cryptographic token, and copyable URL.
-- Opening `/handoff/:token` hydrates the exact state into local IndexedDB and redirects to `/workspace` with the Semantic Resume Briefing active.
-
-### 8. Collapsible `StateSyncDevTools` & Judge Demo Mode
-- Collapsed by default as a floating dark-charcoal pill at the bottom-right (`>_ StateSync DevTools`, `Frame X/Y`, `ZK: ON/OFF`, quick `Simulate Crash`).
-- Expands into 3 tabs:
-  1. **Time-Travel Scrubber**: Horizontal range slider live-replaying IndexedDB snapshots backward and forward in time.
-  2. **Live Delta Inspector**: Real-time JSON diff (or AES-GCM `iv` + `ciphertext` when ZK encryption is enabled), Vector Clock, and storage engine status.
-  3. **Chaos Simulator**: `Toggle Offline Mode`, `Simulate Hard Crash` (with `ERR_PROCESS_TERMINATED` overlay), and `Inject Multi-Device Conflict`.
-- Visiting `/workspace?demo=true` displays a floating 4-step **Judge Demo Mode** walkthrough pill.
-
-### 9. Executive Telemetry & ROI Calculator (`/analytics`) & SDK Docs (`/docs`)
-- **`/analytics`** (`AnalyticsPage.jsx`): Live KPIs computed from IndexedDB snapshots (`Total State Recoveries`, `Avg Hydration Speed`, `Delta Compression Savings`, `Zero-Loss Uptime`), custom SVG cubic Bézier chart, and an interactive **Enterprise ROI Calculator**.
-- **`/docs`** (`DocsPage.jsx`): Stripe/Linear-style documentation with 5-line React quickstart, copy-to-clipboard code blocks, Dual-Layer Sync SVG architecture diagram, and Hook API reference.
+- **Semantic Context Reconstruction:** Automatically generates a human-readable **"Smart Resume Briefing"** banner upon session recovery, summarizing the exact active app, workflow stage, role, and pending edits so users orient themselves in seconds.
+- **3-Way Per-Field Conflict Resolution:** When divergent edits collide, `ConflictModal.jsx` presents a Git-style 3-way diff (**Base** vs. **Local** vs. **Remote**) with per-field cherry-picking and one-click merge.
+- **Cross-Device QR Handoff & 6-Digit Code Join:** `HandoffModal.jsx` generates a low-density (`level="L"`, `220px`) QR code pointing to `/handoff/{token}` (~50 chars) backed by SQLite with a 15-minute TTL—plus a **"Join via 6-Digit Code"** input (e.g., `Q8Q3DH`) on both the modal and `/handoff` for instant keyboard entry.
+- **Live Device Topology & Tab Beaming:** `DeviceTopologyBar.jsx` displays all connected browser tabs and devices in real time, allowing one-click `FORCE_TELEPORT` session beaming across peers.
+- **Portable `.statesync` Files:** Export the complete CRDT + snapshot bundle to a local `.statesync` JSON file and drag-and-drop it into any browser to resurrect a session completely offline.
+- **Built-In `StateSyncDevTools` & Chaos Simulator:** A floating developer drawer (`StateSyncDevTools.jsx`) featuring a **Time-Travel Scrubber**, **Live Delta & Ciphertext Inspector**, and one-click **Toggle Offline**, **Simulate Hard Crash**, and **Inject Conflict** chaos controls.
 
 ---
 
-## Project Structure
+## Multi-Workspace Proof & Platform Routes
 
-```text
-statesync-web/
-├── backend/
-│   ├── requirements.txt          # FastAPI, Uvicorn, WebSockets
-│   └── server.py                 # WS /ws/{session_id}, POST/GET /api/handoff (SQLite)
-├── src/
-│   ├── components/
-│   │   ├── apps/
-│   │   │   ├── LegalReviewerApp.jsx
-│   │   │   └── LiveOpsApp.jsx
-│   │   ├── ui/
-│   │   │   └── button.jsx        # shadcn/ui Button (JS/JSX)
-│   │   ├── ConflictModal.jsx     # Per-field 3-way CRDT merge modal
-│   │   ├── DashboardPreview.jsx  # Coded landing page dashboard preview
-│   │   ├── DeviceTopologyBar.jsx
-│   │   ├── HandoffModal.jsx      # QR code & 6-char handoff modal
-│   │   ├── JudgeDemoPill.jsx     # 4-step ?demo=true walkthrough pill
-│   │   ├── Navbar.jsx
-│   │   └── StateSyncDevTools.jsx # Bottom-docked scrubber, inspector & chaos drawer
-│   ├── lib/
-│   │   ├── statesync/
-│   │   │   ├── StateSyncEngine.js
-│   │   │   ├── crypto.js         # Web Crypto AES-GCM 256-bit
-│   │   │   ├── index.js
-│   │   │   ├── schema.js         # INITIAL_OPERATIONAL_STATE & formula parser
-│   │   │   └── useStateSync.js   # React hook
-│   │   └── utils.js
-│   ├── pages/
-│   │   ├── AnalyticsPage.jsx     # /analytics
-│   │   ├── DocsPage.jsx          # /docs
-│   │   ├── HandoffPage.jsx       # /handoff/:token
-│   │   ├── LandingPage.jsx       # /
-│   │   └── WorkspacePage.jsx     # /workspace
-│   ├── App.jsx
-│   ├── index.css                 # Light-mode CSS variables & Google Fonts
-│   └── main.jsx
-├── index.html
-├── jsconfig.json
-├── package.json
-├── postcss.config.js
-├── tailwind.config.js
-└── vite.config.js
-```
+StateSync Web exposes **6 application routes** (`src/App.jsx`) and **3 switchable enterprise workspaces** inside `/workspace`—all powered by the same `useStateSync("default-studio")` engine:
+
+| Route | Component | Purpose |
+| :--- | :--- | :--- |
+| `/` | `LandingPage.jsx` | Product overview, live `DashboardPreview`, and interactive entry points |
+| `/workspace` | `WorkspacePage.jsx` | Unified Studio hosting all 3 switchable apps, `DeviceTopologyBar`, and `StateSyncDevTools` |
+| `/handoff` | `HandoffPage.jsx` | Manual **Join via 6-Digit Code** entry screen for cross-device session recovery |
+| `/handoff/:token` | `HandoffPage.jsx` | Automatic QR/token hydration from FastAPI SQLite store (with minimal base64 fallback) |
+| `/analytics` | `AnalyticsPage.jsx` | Session continuity metrics, snapshot telemetry, and recovery diagnostics |
+| `/docs` | `DocsPage.jsx` | Interactive architecture reference, SDK API docs, and relay specifications |
+
+### Switchable Enterprise Apps in `/workspace`
+1. **FinOps Dashboard Builder:** Live KPI widgets, 4-stage workflow stepper, and an interactive **Formula Scratchpad** (`SUM(14200, 840) / 150`) that preserves unsaved expressions across crashes.
+2. **Legal Contract Reviewer (`LegalReviewerApp.jsx`):** Clause-by-clause review with highlighted clause IDs, approval statuses, and inline legal commentary.
+3. **Live Ops Console (`LiveOpsApp.jsx`):** Real-time log stream with persisted search queries, severity filters, selected log inspection, and adjustable split-pane ratios.
 
 ---
 
-## SDK Quickstart (`src/lib/statesync/`)
+## `@statesync/core` SDK Quickstart
+
+Any React application can adopt StateSync's continuity engine using the `useStateSync` hook (`src/lib/statesync/useStateSync.js`):
 
 ```jsx
 import { useStateSync } from "@/lib/statesync";
 
-export function AnalyticsStudio() {
-  const { state, updateState } = useStateSync("dashboard-v1");
+export function WorkspacePanel() {
+  const { state, updateState, resumeBriefing, generateHandoffToken, isReady } =
+    useStateSync("default-studio");
+
+  if (!isReady) return <p>Hydrating local CRDT state...</p>;
 
   return (
-    <input
-      value={state.scratchpadFormula.expression}
-      onChange={(e) =>
-        updateState(
-          { scratchpadFormula: { expression: e.target.value } },
-          "Formula Edit"
-        )
-      }
-    />
+    <div>
+      {resumeBriefing && <p>{resumeBriefing.summary}</p>}
+      <input
+        value={state.scratchpadFormula.expression}
+        onChange={(e) => updateState({ scratchpadFormula: { ...state.scratchpadFormula, expression: e.target.value } }, "Edit formula")}
+      />
+      <button onClick={generateHandoffToken}>Teleport via QR</button>
+    </div>
   );
 }
 ```
 
-### `useStateSync(sessionId)` API
-| Property / Method | Description |
-| --- | --- |
-| `state` | Current CRDT-backed operational state (`activeApp`, `workflowStage`, `scrollPosition`, `openModalId`, `role`, `dashboardWidgets`, `scratchpadFormula`, `unsavedNotes`, `legalState`, `opsState`, `vectorClock`). |
-| `updateState(patch, label)` | Applies a Yjs transaction, broadcasts across tabs (`0ms`), and records a diff snapshot in IndexedDB. |
-| `snapshots` / `scrubToSnapshot(id)` / `restoreSnapshot(id)` | IndexedDB snapshot history with live time-travel replay and commit. |
-| `conflict` / `resolveConflict(choice)` | Surfaces concurrent edits and resolves via `'local'`, `'remote'`, `'merge'`, or `{ selections }`. |
-| `isOffline` / `setSimulatedOffline(bool)` | Simulates network loss while buffering Yjs deltas in `offlineQueue`. |
-| `triggerHardCrash()` | Captures scroll/modal/device state and forces `window.location.reload()`. |
-| `encryptionEnabled` / `setEncryptionEnabled(bool)` | Toggles Web Crypto AES-GCM 256-bit payload encryption (`latestEncryptedDelta`). |
-| `exportStateBundle()` / `importStateBundle(bundle)` | Exports and hydrates portable `.statesync` session files. |
-| `peers` / `beamSession()` | Live tab/device topology and `FORCE_TELEPORT` cross-tab sync. |
-| `generateHandoffToken()` / `hydrateFromHandoff(token, s)` | Creates and hydrates 6-character QR handoff sessions. |
+---
+
+## Repository Structure
+
+```text
+StateSync-web/
+├── backend/
+│   ├── requirements.txt             # FastAPI, Uvicorn[standard], WebSockets
+│   └── server.py                    # WebSocket delta relay + SQLite handoff store (15m TTL)
+├── src/
+│   ├── App.jsx                      # React Router routes (/, /workspace, /handoff, /handoff/:token, /docs, /analytics)
+│   ├── main.jsx                     # Vite React 19 entry point
+│   ├── index.css                    # Tailwind CSS & typography tokens
+│   ├── components/
+│   │   ├── ConflictModal.jsx        # 3-way per-field conflict resolution UI
+│   │   ├── DashboardPreview.jsx     # Interactive landing page workspace preview
+│   │   ├── DeviceTopologyBar.jsx    # Connected peers & one-click tab beaming bar
+│   │   ├── HandoffModal.jsx         # Low-density QR generator & 6-digit code join form
+│   │   ├── JudgeDemoPill.jsx        # Guided demo pill for evaluators
+│   │   ├── Navbar.jsx               # Top navigation & route links
+│   │   ├── StateSyncDevTools.jsx    # Time-travel scrubber, delta inspector & chaos simulator
+│   │   ├── apps/
+│   │   │   ├── LegalReviewerApp.jsx # Legal contract review workspace
+│   │   │   └── LiveOpsApp.jsx       # Live ops log console workspace
+│   │   └── ui/
+│   │       └── button.jsx           # Reusable button primitive
+│   ├── lib/
+│   │   ├── utils.js                 # Classname merge helper
+│   │   └── statesync/
+│   │       ├── StateSyncEngine.js   # Dual-layer Yjs CRDT, BroadcastChannel, WS & handoff core
+│   │       ├── crypto.js            # Web Crypto API AES-GCM 256-bit + PBKDF2 encryption
+│   │       ├── index.js             # Public SDK barrel exports
+│   │       ├── schema.js            # Operational state schema, device meta & formula evaluator
+│   │       └── useStateSync.js      # React hook binding to StateSyncEngine
+│   └── pages/
+│       ├── AnalyticsPage.jsx        # Continuity & recovery telemetry view
+│       ├── DocsPage.jsx             # SDK & architecture documentation page
+│       ├── HandoffPage.jsx          # QR token hydration & 6-digit code resume page
+│       ├── LandingPage.jsx          # Product landing page
+│       └── WorkspacePage.jsx        # Multi-app studio & DevTools host
+├── .env.example                     # Frontend env var template (VITE_API_URL, VITE_WS_URL)
+├── package.json                     # Vite scripts: dev, build, lint, preview
+├── render.yaml                      # Render Blueprint for FastAPI backend
+└── vercel.json                      # Vercel SPA rewrite rules
+```
 
 ---
 
-## Backend Relay API (`backend/server.py`)
+## API & WebSocket Reference
 
-| Endpoint | Method | Description |
-| --- | --- | --- |
-| `/health` | `GET` | Health check (`{"status": "ok"}`). |
-| `/ws/{session_id}` | `WebSocket` | Broadcasts compressed state deltas and `FORCE_TELEPORT` events to peers in the same session room. |
-| `/api/handoff` | `POST` | Generates a 6-character token (15-minute TTL), stores compacted state in SQLite (`handoff.db`), and returns `{ token, url, expires_at }`. |
-| `/api/handoff/{token}` | `GET` | Retrieves the stored state snapshot (or `404`/`410` if missing/expired). |
+Defined in `backend/server.py` (FastAPI + SQLite + WebSockets):
+
+| Method / Protocol | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/` | Service metadata (`{"service": "StateSync Relay & Handoff Server", "status": "ok"}`) |
+| `GET` | `/health` | Render health check endpoint returning `{"status": "ok"}` |
+| `WS` | `/ws/{session_id}` | Room-scoped WebSocket relay broadcasting `yjs-update` deltas & `FORCE_TELEPORT` events to peers |
+| `POST` | `/api/handoff` | Persists JSON state in SQLite (`handoffs` table) with a 15-minute TTL and returns a 6-char `token` |
+| `GET` | `/api/handoff/{token}` | Retrieves & validates a non-expired handoff payload (`404` if missing, `410` if expired) |
 
 ---
 
-## Local Development
+## Local Development & Deployment Guide
 
-### Frontend (Vite + React + Tailwind CSS)
+### 1. Run Locally
 ```bash
+# Terminal 1 — Frontend (Vite + React)
 npm install
 npm run dev
+
+# Terminal 2 — Backend (FastAPI + WebSocket Relay)
+cd backend
+pip install -r requirements.txt
+uvicorn server:app --reload --port 8000
 ```
 
-Build & lint:
-```bash
-npm run build
-npm run lint
-```
+Available npm scripts in `package.json`:
+- `npm run dev` — Start Vite dev server
+- `npm run build` — Production client bundle (`dist/`)
+- `npm run lint` — Run `oxlint` static analysis
+- `npm run preview` — Preview production build locally
 
-### Backend Relay (Optional — Deterministic Fallback Works Without It)
-```bash
-pip install -r backend/requirements.txt
-uvicorn backend.server:app --reload --port 8000
-```
+### 2. Environment Variables
+
+| Variable | Scope | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `VITE_API_URL` | Frontend (Vercel) | `http://localhost:8000` | Base URL of the FastAPI backend (no trailing slash) |
+| `VITE_WS_URL` | Frontend (Vercel) | Auto-derived from `VITE_API_URL` | Optional explicit WebSocket base URL (`wss://...`) |
+| `PORT` | Backend (Render) | `8000` | HTTP/WebSocket bind port |
+| `ALLOWED_ORIGINS` | Backend (Render) | `*` | Comma-separated CORS origins (e.g. Vercel domain) |
+| `DB_PATH` | Backend (Render) | `backend/handoff.db` | SQLite database file path |
+| `UVICORN_RELOAD` | Backend (Local) | `false` | Set `true` for auto-reload when running `python server.py` |
+
+### 3. Production Deployment (Vercel + Render)
+- **Backend (Render):** Deploy using `render.yaml` (Root Directory: `backend`, Build: `pip install -r requirements.txt`, Start: `uvicorn server:app --host 0.0.0.0 --port $PORT`, Health Check: `/health`).
+- **Frontend (Vercel):** Import the repository (SPA routing handled by `vercel.json`), set `VITE_API_URL` to your Render service URL, and deploy.
+
+---
+
+## 3-Minute Judge Walkthrough Script
+
+Open the live deployment (**[https://statesync-web-two.vercel.app](https://statesync-web-two.vercel.app)**) and click **Launch Studio** (`/workspace`):
+
+1. **Crash Recovery (0ms Hydration):**
+   - Switch to **Legal** or **FinOps**, advance the workflow stage, and edit the **Formula Scratchpad**.
+   - Open the bottom-right **`StateSyncDevTools`** drawer and click **Simulate Hard Crash** (or hit `Ctrl+R`).
+   - Observe the **Smart Resume Briefing** banner and instant restoration of your exact stage, formula, and scroll depth.
+2. **3-Way Conflict Merging:**
+   - In **`StateSyncDevTools`**, click **Inject Conflict**.
+   - Inspect the **Base vs. Local vs. Remote** diff in `ConflictModal` and cherry-pick fields to resolve deterministically.
+3. **AES-GCM Encryption + Time-Travel:**
+   - Toggle **Zero-Knowledge Encryption** ON in `StateSyncDevTools`, make an edit, and inspect the live **AES-GCM Ciphertext** delta.
+   - Drag the **Time-Travel Scrubber** to scrub backward and forward across recorded IndexedDB snapshots.
+4. **Mobile QR Handoff & 6-Digit Code Join:**
+   - Click **Handoff QR** in the top workspace bar and scan the low-density QR code with your phone camera—or open `/handoff` on mobile and type the **6-digit code** (e.g., `Q8Q3DH`) and tap **Resume**.
+
+---
+
+## Author & License
+
+Built by **Souvik Saha** (Solo Submission — Web Development Track) · [GitHub (@SouvikSaha2006)](https://github.com/SouvikSaha2006)
+
+Licensed under the [MIT License](https://opensource.org/licenses/MIT).
