@@ -12,8 +12,17 @@ import { encryptPayload, decryptPayload } from "./crypto";
 const SNAPSHOT_DB_NAME = "statesync-snapshots-db";
 const SNAPSHOT_STORE = "snapshots";
 const BROADCAST_CHANNEL_NAME = "statesync_tabs";
-const DEFAULT_API_BASE = "http://localhost:8000";
-const DEFAULT_WS_BASE = "ws://localhost:8000";
+const rawApiBase = (
+  import.meta.env?.VITE_API_URL || "http://localhost:8000"
+).replace(/\/+$/, "");
+
+const rawWsBase = (
+  import.meta.env?.VITE_WS_URL ||
+  rawApiBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://")
+).replace(/\/+$/, "");
+
+const DEFAULT_API_BASE = rawApiBase;
+const DEFAULT_WS_BASE = rawWsBase;
 
 function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
